@@ -28,6 +28,28 @@ const JWT_SECRET = loadSecret();
 const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID ||
   "103319710145-f2dd8416d5j060uue01mquo09n5n1pt8.apps.googleusercontent.com";
 
+/**
+ * Clave AES-256-GCM para cifrar las plantillas faciales en reposo.
+ * Se genera una vez en server/.face-key. Si se pierde, las plantillas
+ * guardadas ya no se pueden descifrar y cada usuario debe re-inscribirse.
+ */
+const faceKeyFile = new URL("./.face-key", import.meta.url);
+const loadFaceKey = () => {
+  if (process.env.FACE_ENCRYPTION_KEY) {
+    const fromEnv = Buffer.from(process.env.FACE_ENCRYPTION_KEY, "base64");
+    if (fromEnv.length === 32) return fromEnv;
+  }
+  try {
+    const saved = fs.readFileSync(faceKeyFile, "utf8").trim();
+    const fromFile = Buffer.from(saved, "base64");
+    if (fromFile.length === 32) return fromFile;
+  } catch { /* primera ejecución */ }
+  const generated = crypto.randomBytes(32);
+  try { fs.writeFileSync(faceKeyFile, generated.toString("base64"), { mode: 0o600 }); } catch { /* solo lectura */ }
+  return generated;
+};
+const FACE_KEY = loadFaceKey();
+
 // ---------------------------------------------------------------- auth utils
 const b64u = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
 const sign = (payload) => {
@@ -59,6 +81,32 @@ const checkPassword = (password, stored) => {
   const a = Buffer.from(hex, "hex");
   const b = crypto.scryptSync(String(password), salt, 64);
   return a.length === b.length && crypto.timingSafeEqual(a, b);
+};
+
+// ---------------------------------------------------------------- face templates
+/** La app envía 192 floats de 32 bits = 768 bytes en Base64. */
+const FACE_TEMPLATE_BYTES = 192 * 4;
+const isValidFaceTemplate = (encoded) => {
+  if (typeof encoded !== "string" || encoded.length < 100 || encoded.length > 4096) return false;
+  try {
+    return Buffer.from(encoded, "base64").length === FACE_TEMPLATE_BYTES;
+  } catch { return false; }
+};
+const encryptFaceTemplate = (encoded) => {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", FACE_KEY, iv);
+  const encrypted = Buffer.concat([cipher.update(Buffer.from(encoded, "base64")), cipher.final()]);
+  return Buffer.concat([iv, cipher.getAuthTag(), encrypted]).toString("base64");
+};
+const decryptFaceTemplate = (stored) => {
+  const raw = Buffer.from(String(stored), "base64");
+  if (raw.length <= 28) throw new Error("Plantilla cifrada inválida");
+  const iv = raw.subarray(0, 12);
+  const tag = raw.subarray(12, 28);
+  const encrypted = raw.subarray(28);
+  const decipher = crypto.createDecipheriv("aes-256-gcm", FACE_KEY, iv);
+  decipher.setAuthTag(tag);
+  return Buffer.concat([decipher.update(encrypted), decipher.final()]).toString("base64");
 };
 
 // ---------------------------------------------------------------- helpers
@@ -196,6 +244,46 @@ const publicUser = (u) => ({
   isActive: u.isActive !== false,
 });
 
+// ---- AWS S3 (opcional: fotos de perfil en bucket en vez de Mongo) ----
+let s3Client = null;
+let s3Bucket = process.env.AWS_BUCKET || process.env.AWS_S3_BUCKET || "";
+const s3Region = process.env.AWS_REGION || "us-east-1";
+try {
+  if (s3Bucket) {
+    const { S3Client } = require("@aws-sdk/client-s3");
+    s3Client = new S3Client({
+      region: s3Region,
+      credentials: process.env.AWS_ACCESS_KEY_ID ? {
+        accessKeyId: process.env.AWS_ACCESS_KEY_ID,
+        secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY,
+      } : undefined,
+    });
+    console.log("AWS S3 habilitado, bucket:", s3Bucket);
+  }
+} catch (e) {
+  console.warn("AWS S3 no disponible:", e.message);
+  s3Client = null;
+}
+
+async function storeImage(dataUri, uid) {
+  // Si S3 no está configurado, se guarda el data URI en Mongo (comportamiento actual).
+  if (!s3Client || !s3Bucket) return dataUri;
+  const m = String(dataUri || "").match(/^data:image\/(\w+);base64,(.+)$/);
+  if (!m) return dataUri; // ya es URL o no es data URI
+  const ext = m[1] === "jpeg" ? "jpg" : m[1];
+  const buf = Buffer.from(m[2], "base64");
+  const key = `profiles/${uid}-${Date.now()}.${ext}`;
+  const { PutObjectCommand } = require("@aws-sdk/client-s3");
+  await s3Client.send(new PutObjectCommand({
+    Bucket: s3Bucket,
+    Key: key,
+    Body: buf,
+    ContentType: `image/${m[1]}`,
+    ACL: "public-read",
+  }));
+  return `https://${s3Bucket}.s3.${s3Region}.amazonaws.com/${key}`;
+}
+
 // ---------------------------------------------------------------- routes
 const routes = {
   // ---- AUTH ----
@@ -261,6 +349,44 @@ const routes = {
   },
   "POST /api/auth/logout": async (req, res) => ok(res, true),
 
+  // ---- PLANTILLA FACIAL (cifrada en reposo, sólo el propio usuario) ----
+  "GET /api/me/face-template": async (req, res) => {
+    const a = requireAuth(req, res); if (!a) return;
+    const u = await Users.findOne({ _id: idMatch(a.uid) }).lean();
+    if (!u) return fail(res, 404, "Usuario no encontrado", "NOT_FOUND");
+    if (!u.faceTemplate) return ok(res, { template: null });
+    try {
+      ok(res, {
+        template: decryptFaceTemplate(u.faceTemplate),
+        updatedAt: u.faceTemplateUpdatedAt ? new Date(u.faceTemplateUpdatedAt).getTime() : 0,
+      });
+    } catch (e) {
+      console.error("FACE_DECRYPT", e.message);
+      fail(res, 500, "No se pudo recuperar la plantilla facial", "FACE_DECRYPT_ERROR");
+    }
+  },
+  "PUT /api/me/face-template": async (req, res) => {
+    const a = requireAuth(req, res); if (!a) return;
+    const { template } = await readBody(req);
+    if (!isValidFaceTemplate(template)) {
+      return fail(res, 400, "Plantilla facial inválida: se esperan 192 valores", "INVALID_FACE_TEMPLATE");
+    }
+    const r = await Users.updateOne(
+      { _id: idMatch(a.uid) },
+      { $set: { faceTemplate: encryptFaceTemplate(template), faceTemplateUpdatedAt: new Date() } }
+    );
+    if (!r.matchedCount) return fail(res, 404, "Usuario no encontrado", "NOT_FOUND");
+    ok(res, true);
+  },
+  "DELETE /api/me/face-template": async (req, res) => {
+    const a = requireAuth(req, res); if (!a) return;
+    await Users.updateOne(
+      { _id: idMatch(a.uid) },
+      { $unset: { faceTemplate: "", faceTemplateUpdatedAt: "" } }
+    );
+    ok(res, true);
+  },
+
   // ---- USUARIOS / EMPLEADOS ----
   "GET /api/users": async (req, res) => {
     const a = requireAuth(req, res); if (!a) return;
@@ -318,6 +444,7 @@ const routes = {
     }
     if (isAdmin && set.companyId && set.companyId !== a.companyId) return fail(res, 403, "Empresa distinta", "PERMISSION_DENIED");
     if (isAdmin && b.password && String(b.password).length >= 6) set.passwordHash = hashPassword(b.password);
+    if (set.image) set.image = await storeImage(set.image, uid);
     if (!Object.keys(set).length) return fail(res, 400, "No hay campos editables", "INVALID_ARGUMENT");
     const u = await Users.findOneAndUpdate({ _id: idMatch(uid) }, { $set: set }, { new: true });
     if (!u) return fail(res, 404, "Usuario no encontrado", "NOT_FOUND");
@@ -423,7 +550,7 @@ const routes = {
     const b = await readBody(req);
     const lat = Number(b.lat), lng = Number(b.lng), accuracy = Number(b.accuracy ?? 50);
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) return fail(res, 400, "Coordenadas inválidas", "INVALID_ARGUMENT");
-    if (!Number.isFinite(accuracy) || accuracy > 50) return fail(res, 400, `Accuracy excesivamente alta (${accuracy}m > 50m)`, "ACCURACY_TOO_HIGH");
+    if (!Number.isFinite(accuracy) || accuracy > 100) return fail(res, 400, `Accuracy excesivamente alta (${accuracy}m > 100m)`, "ACCURACY_TOO_HIGH");
     const requestId = String(b.requestId || "").trim();
     if (!requestId) return fail(res, 400, "requestId obligatorio", "INVALID_ARGUMENT");
 
@@ -585,7 +712,18 @@ const server = require("node:http").createServer(async (req, res) => {
 });
 
 (async () => {
-  await mongoose.connect(MONGO_URI, { bufferCommands: false });
+  await mongoose.connect(MONGO_URI, { bufferCommands: false, maxPoolSize: 50, minPoolSize: 5 });
   console.log("MongoDB conectado:", mongoose.connection.name);
+
+  // Índices para escalar a miles de usuarios.
+  try {
+    await Users.collection.createIndex({ email: 1 }, { unique: true });
+    await Users.collection.createIndex({ companyId: 1, role: 1 });
+    await Attendances.collection.createIndex({ uid: 1, date: -1 });
+    await Attendances.collection.createIndex({ companyId: 1, date: -1 });
+    await Idempotency.collection.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+    console.log("Índices Mongo OK");
+  } catch (e) { console.warn("Índices:", e.message); }
+
   server.listen(PORT, () => console.log(`BioSecure API escuchando en http://127.0.0.1:${PORT}`));
 })().catch((e) => { console.error("Fatal:", e.message); process.exit(1); });
