@@ -46,8 +46,8 @@ fun QRScreen(
         viewModel?.issueCheckInToken()
     }
 
-    val qrBitmap: Bitmap? = remember(signedToken) {
-        val content = signedToken ?: return@remember null
+    val qrBitmap: Bitmap? = remember(signedToken, uid) {
+        val content = signedToken?.takeIf { it.isNotBlank() } ?: uid.takeIf { it.isNotBlank() } ?: return@remember null
         if (content.isEmpty()) return@remember null
 
         val writer = QRCodeWriter()
