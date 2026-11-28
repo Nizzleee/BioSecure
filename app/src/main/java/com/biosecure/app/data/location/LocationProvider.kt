@@ -23,10 +23,10 @@ data class LocationFix(
 
 /** Ubicación actual con fallback a la última conocida; null si no hay permiso, GPS apagado o señal inválida. */
 object LocationProvider {
-    private const val MAX_ACCURACY_METERS = 100f
+    private const val MAX_ACCURACY_METERS = 200f
     private const val MAX_AGE_MS = 600_000L // 10 minutos: permite marcar en interiores
     private const val LAST_RESORT_AGE_MS = 1_800_000L // 30 minutos si no hay nada mejor
-    private const val LAST_RESORT_ACC_METERS = 500f
+    private const val LAST_RESORT_ACC_METERS = 200f
 
     @SuppressLint("MissingPermission")
     suspend fun currentFix(context: Context): LocationFix? {
