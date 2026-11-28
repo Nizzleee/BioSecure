@@ -9,6 +9,7 @@ import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 
@@ -22,8 +23,10 @@ data class LocationFix(
 
 /** Ubicación actual con fallback a la última conocida; null si no hay permiso, GPS apagado o señal inválida. */
 object LocationProvider {
-    private const val MAX_ACCURACY_METERS = 50f
-    private const val MAX_AGE_MS = 60_000L
+    private const val MAX_ACCURACY_METERS = 100f
+    private const val MAX_AGE_MS = 600_000L // 10 minutos: permite marcar en interiores
+    private const val LAST_RESORT_AGE_MS = 1_800_000L // 30 minutos si no hay nada mejor
+    private const val LAST_RESORT_ACC_METERS = 500f
 
     @SuppressLint("MissingPermission")
     suspend fun currentFix(context: Context): LocationFix? {
@@ -41,34 +44,86 @@ object LocationProvider {
         ) return null
 
         val client = LocationServices.getFusedLocationProviderClient(context)
-        return suspendCancellableCoroutine { cont ->
-            fun valid(loc: Location?): LocationFix? {
-                if (loc == null) return null
-                val accuracy = if (loc.hasAccuracy()) loc.accuracy else Float.MAX_VALUE
-                val age = if (loc.elapsedRealtimeNanos > 0) {
-                    (SystemClock.elapsedRealtimeNanos() - loc.elapsedRealtimeNanos) / 1_000_000L
-                } else {
-                    System.currentTimeMillis() - loc.time
-                }
-                if (accuracy > MAX_ACCURACY_METERS || age > MAX_AGE_MS) return null
-                return LocationFix(loc.latitude, loc.longitude, accuracy, age)
-            }
-            fun fallback() {
-                client.lastLocation
-                    .addOnSuccessListener { loc -> cont.resume(valid(loc)) }
-                    .addOnFailureListener { cont.resume(null) }
-            }
+
+        // 1. Intentar una nueva ubicación (red primero, que funciona en interiores).
+        for (priority in listOf(
+            Priority.PRIORITY_BALANCED_POWER_ACCURACY,
+            Priority.PRIORITY_HIGH_ACCURACY
+        )) {
+            val fix = requestFresh(client, priority, MAX_AGE_MS, MAX_ACCURACY_METERS)
+            if (fix != null) return fix
+        }
+
+        // 2. Reintentar la última conocida varias veces (la caché puede tardar).
+        repeat(3) { attempt ->
+            val cached = lastKnown(client, manager, MAX_AGE_MS, MAX_ACCURACY_METERS)
+            if (cached != null) return cached
+            if (attempt < 2) delay(1500)
+        }
+
+        // 3. Último recurso: cualquier ubicación guardada, aunque sea más vieja.
+        return lastKnown(client, manager, LAST_RESORT_AGE_MS, LAST_RESORT_ACC_METERS)
+    }
+
+    @SuppressLint("MissingPermission")
+    private suspend fun requestFresh(
+        client: com.google.android.gms.location.FusedLocationProviderClient,
+        priority: Int,
+        maxAge: Long,
+        maxAcc: Float
+    ): LocationFix? = suspendCancellableCoroutine { cont ->
+        try {
+            client.getCurrentLocation(priority, null)
+                .addOnSuccessListener { loc -> cont.resume(valid(loc, maxAge, maxAcc)) }
+                .addOnFailureListener { cont.resume(null) }
+        } catch (_: Exception) {
+            cont.resume(null)
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private suspend fun lastKnown(
+        client: com.google.android.gms.location.FusedLocationProviderClient,
+        manager: LocationManager,
+        maxAge: Long,
+        maxAcc: Float
+    ): LocationFix? {
+        // Fused primero.
+        val fused = fusedLastLocation(client)
+        val fromFused = valid(fused, maxAge, maxAcc)
+        if (fromFused != null) return fromFused
+
+        // Proveedores del sistema (GPS y red) como respaldo.
+        val candidates = mutableListOf<Location>()
+        for (provider in listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)) {
             try {
-                client.getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, null)
-                    .addOnSuccessListener { loc ->
-                        val fix = valid(loc)
-                        if (fix != null) cont.resume(fix) else fallback()
-                    }
-                    .addOnFailureListener { fallback() }
+                manager.getLastKnownLocation(provider)?.let { candidates += it }
             } catch (_: Exception) {
-                fallback()
             }
         }
+        return candidates.mapNotNull { valid(it, maxAge, maxAcc) }
+            .minByOrNull { it.ageMs }
+    }
+
+    @SuppressLint("MissingPermission")
+    private suspend fun fusedLastLocation(
+        client: com.google.android.gms.location.FusedLocationProviderClient
+    ): Location? = suspendCancellableCoroutine { cont ->
+        client.lastLocation
+            .addOnSuccessListener { cont.resume(it) }
+            .addOnFailureListener { cont.resume(null) }
+    }
+
+    private fun valid(loc: Location?, maxAge: Long, maxAcc: Float): LocationFix? {
+        if (loc == null) return null
+        val accuracy = if (loc.hasAccuracy()) loc.accuracy else Float.MAX_VALUE
+        val age = if (loc.elapsedRealtimeNanos > 0) {
+            (SystemClock.elapsedRealtimeNanos() - loc.elapsedRealtimeNanos) / 1_000_000L
+        } else {
+            System.currentTimeMillis() - loc.time
+        }
+        if (accuracy > maxAcc || age > maxAge) return null
+        return LocationFix(loc.latitude, loc.longitude, accuracy, age)
     }
 
     /** Compatibilidad con pantallas que sólo necesitan latitud/longitud. */

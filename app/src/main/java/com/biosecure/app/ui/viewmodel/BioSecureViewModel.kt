@@ -17,6 +17,7 @@ import com.biosecure.app.data.model.User
 import com.biosecure.app.data.network.AttendanceRequest
 import com.biosecure.app.data.repository.AttendanceRepository
 import com.biosecure.app.data.repository.AuthRepository
+import com.biosecure.app.data.repository.SessionCheck
 import com.biosecure.app.data.repository.FunctionsRepository
 import com.biosecure.app.data.prefs.ThemePreferences
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -401,31 +402,58 @@ class BioSecureViewModel(
         }
     }
 
-    /** Devuelve false si el token dejó de ser válido; en ese caso limpia la sesión local. */
+    /** Devuelve false sólo si el backend confirma que el token ya no es válido. */
     suspend fun refreshSession(): Boolean {
         _isLoading.value = true
         return try {
-            val result = authRepository.getCurrentUserResult().getOrThrow()
-            _currentUserName.value = result.name
-            _currentUserUid.value = result.user.uid
-            _currentCompanyId.value = result.companyId
-            _currentRole.value = result.role
+            when (val check = authRepository.checkSession()) {
+                is SessionCheck.Valid -> {
+                    val result = check.user
+                    _currentUserName.value = result.name
+                    _currentUserUid.value = result.user.uid
+                    _currentCompanyId.value = result.companyId
+                    _currentRole.value = result.role
 
-            _currentUser.value = User(
-                uid = result.user.uid,
-                firstName = result.name.split(" ").firstOrNull() ?: "",
-                lastName = result.name.split(" ").lastOrNull() ?: "",
-                email = result.user.email ?: "",
-                role = result.role,
-                companyId = result.companyId,
-                image = result.image
-            )
-            loadCompanyConfig(result.companyId)
-            true
-        } catch (e: Exception) {
-            authRepository.logout()
-            _error.value = "Sesión expirada. Inicia sesión nuevamente."
-            false
+                    _currentUser.value = User(
+                        uid = result.user.uid,
+                        firstName = result.name.split(" ").firstOrNull() ?: "",
+                        lastName = result.name.split(" ").lastOrNull() ?: "",
+                        email = result.user.email ?: "",
+                        role = result.role,
+                        companyId = result.companyId,
+                        image = result.image
+                    )
+                    loadCompanyConfig(result.companyId)
+                    true
+                }
+                SessionCheck.Invalid -> {
+                    authRepository.logout()
+                    _error.value = "Sesión expirada. Inicia sesión nuevamente."
+                    false
+                }
+                SessionCheck.Unreachable -> {
+                    // Sin red (datos móviles, WiFi con filtros, servidor caído):
+                    // se sigue con los datos guardados en el teléfono en vez de
+                    // cerrar la sesión y obligar a loguearse otra vez.
+                    val uid = authRepository.currentUser?.uid
+                    val role = authRepository.currentUser?.role ?: "employee"
+                    val name = authRepository.currentName
+                    _currentUserName.value = name
+                    _currentUserUid.value = uid
+                    _currentCompanyId.value = authRepository.currentCompanyId
+                    _currentRole.value = role
+                    _currentUser.value = User(
+                        uid = uid ?: "",
+                        firstName = name.split(" ").firstOrNull() ?: "",
+                        lastName = name.split(" ").lastOrNull() ?: "",
+                        email = authRepository.currentUser?.email ?: "",
+                        role = role,
+                        companyId = authRepository.currentCompanyId,
+                        image = ""
+                    )
+                    true
+                }
+            }
         } finally {
             _isLoading.value = false
         }

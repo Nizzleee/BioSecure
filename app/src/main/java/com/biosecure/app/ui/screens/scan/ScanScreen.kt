@@ -2,6 +2,7 @@ package com.biosecure.app.ui.screens.scan
 
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
+import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.biometric.BiometricPrompt
@@ -504,8 +505,12 @@ fun ScanScreen(navController: NavController, isAdmin: Boolean = false, viewModel
                                         scanStatus = "No hay plantilla facial. Inscribe tu rostro para continuar."
                                         return@launch
                                     }
-                                    val distance = FaceRecognitionManager.distance(embedding, stored)
-                                    if (distance <= FaceRecognitionManager.MATCH_THRESHOLD) {
+                                    val score = FaceRecognitionManager.similarity(embedding, stored)
+                                    Log.d(
+                                        "BioSecureFace",
+                                        "verificación facial: similitud=$score umbral=${FaceRecognitionManager.MATCH_THRESHOLD}"
+                                    )
+                                    if (score >= FaceRecognitionManager.MATCH_THRESHOLD) {
                                         scanSuccess = true
                                         scanStatus = "Rostro verificado ✅"
                                         registerWithLocation("FACIAL") {}
@@ -580,7 +585,9 @@ fun ScanScreen(navController: NavController, isAdmin: Boolean = false, viewModel
                                                 FaceRecognitionManager.embed(bitmap)
                                             }
                                         }
-                                        val average = FaceRecognitionManager.average(samples)
+                                        val average = FaceRecognitionManager.normalize(
+                                            FaceRecognitionManager.average(samples)
+                                        )
                                         FaceTemplateStore.saveTemplate(uid, average)
                                         val backedUp = faceTemplateRepository.upload(uid, average)
                                         faceEnrolled = true

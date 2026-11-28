@@ -22,6 +22,17 @@ data class UserLoginResult(
     val image: String = ""
 )
 
+/** Resultado de validar la sesión contra el backend. */
+sealed class SessionCheck {
+    data class Valid(val user: UserLoginResult) : SessionCheck()
+
+    /** El backend confirmó que el token ya no sirve (401 UNAUTHENTICATED). */
+    object Invalid : SessionCheck()
+
+    /** Sin red o servidor caído: la sesión local sigue siendo válida. */
+    object Unreachable : SessionCheck()
+}
+
 class AuthRepository(context: Context) {
     private val session = SessionStore(context)
     private val api = RetrofitInstance.mongoApi
@@ -110,6 +121,39 @@ class AuthRepository(context: Context) {
     }
 
     fun isLoggedIn(): Boolean = !session.token.isNullOrBlank() && !session.isTokenExpired()
+
+    /** Nombre guardado en la sesión, para seguir usando la app sin red. */
+    val currentName: String get() = session.name
+
+    /** Empresa guardada en la sesión, para seguir usando la app sin red. */
+    val currentCompanyId: String get() = session.companyId
+
+    /**
+     * Valida la sesión distinguiendo "token inválido" de "sin red".
+     * Sólo se debe cerrar sesión cuando el backend dice UNAUTHENTICATED.
+     */
+    suspend fun checkSession(): SessionCheck {
+        val token = session.token ?: return SessionCheck.Invalid
+        return try {
+            val resp = api.me("Bearer $token")
+            val data = resp.data
+            if (resp.ok && data != null) {
+                val user = data.toLoginResult()
+                session.uid = user.user.uid
+                session.email = user.user.email ?: ""
+                session.role = user.role
+                session.companyId = user.companyId
+                session.name = user.name
+                SessionCheck.Valid(user)
+            } else if (resp.code == "UNAUTHENTICATED") {
+                SessionCheck.Invalid
+            } else {
+                SessionCheck.Unreachable
+            }
+        } catch (_: Exception) {
+            SessionCheck.Unreachable
+        }
+    }
 
     fun logout() {
         session.clear()

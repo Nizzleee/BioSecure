@@ -17,7 +17,13 @@ object FaceRecognitionManager {
     private const val MODEL_NAME = "mobilefacenet.tflite"
     const val FACE_SIZE = 112
     const val EMBEDDING_SIZE = 192
-    const val MATCH_THRESHOLD = 0.5f
+
+    /**
+     * Similitud coseno mínima para aceptar la misma persona.
+     * Los embeddings de MobileFaceNet se comparan por dirección, no por
+     * magnitud: la distancia euclidiana cruda daba falsos rechazos.
+     */
+    const val MATCH_THRESHOLD = 0.55f
 
     @Volatile
     private var interpreter: Interpreter? = null
@@ -109,6 +115,30 @@ object FaceRecognitionManager {
             sum += diff * diff
         }
         return sqrt(sum)
+    }
+
+    /** Normaliza a longitud 1 para comparar sólo la dirección del rostro. */
+    fun normalize(v: FloatArray): FloatArray {
+        var sum = 0f
+        for (x in v) sum += x * x
+        val norm = sqrt(sum)
+        if (norm <= 1e-6f) return v.copyOf()
+        return FloatArray(v.size) { v[it] / norm }
+    }
+
+    /** Similitud coseno (-1..1). 1 = mismo rostro, valores bajos = distinto. */
+    fun similarity(a: FloatArray, b: FloatArray): Float {
+        if (a.size != b.size) return -1f
+        var dot = 0f
+        var normA = 0f
+        var normB = 0f
+        for (i in a.indices) {
+            dot += a[i] * b[i]
+            normA += a[i] * a[i]
+            normB += b[i] * b[i]
+        }
+        val denom = sqrt(normA * normB)
+        return if (denom <= 1e-6f) -1f else dot / denom
     }
 
     fun average(embeddings: List<FloatArray>): FloatArray {

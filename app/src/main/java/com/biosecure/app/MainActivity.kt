@@ -25,8 +25,9 @@ class MainActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         FaceTemplateStore.init(this)
-        // Resuelve la URL pública del backend antes de crear los repositorios.
-        runBlocking { ApiConfig.init(this@MainActivity) }
+        // Carga la URL guardada al instante y la actualiza en segundo plano,
+        // sin bloquear el arranque si la red está lenta o sin internet.
+        ApiConfig.init(this)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             requestPermissions(
