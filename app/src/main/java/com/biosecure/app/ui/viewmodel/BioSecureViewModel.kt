@@ -787,6 +787,7 @@ class BioSecureViewModel(
 
                     flow.collectLatest { history ->
                         _attendanceHistoryFlow.value = history
+                        _error.value = null
                         _isLoading.value = false
                     }
                 } catch (e: Exception) {
@@ -797,11 +798,11 @@ class BioSecureViewModel(
                         else
                             "userId ASC, timestamp DESC"
                         _error.value = "Error: Falta crear el índice para el Historial ($missingIndex)"
-                    } else {
-                        _error.value = "Error de conexión con el servidor"
                     }
+                    // No mostrar "Error de conexión" en cada reintento: el flujo
+                    // reintenta automáticamente cada 4 s. Solo se loguea.
+                    android.util.Log.w("BioSecure", "Historial: ${e.message}")
                     _isLoading.value = false
-                    e.printStackTrace()
                 }
             }
         }
