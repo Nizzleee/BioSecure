@@ -52,6 +52,7 @@ fun EditEmployeeScreen(
     var cargo by remember { mutableStateOf("") }
     var department by remember { mutableStateOf("") }
     var selectedSedeId by remember { mutableStateOf("") }
+    var selectedShiftId by remember { mutableStateOf("") }
     var photoUrl by remember { mutableStateOf("") }
     var isInitialized by remember { mutableStateOf(false) }
 
@@ -82,6 +83,7 @@ fun EditEmployeeScreen(
                 cargo = user.cargo
                 department = user.department
                 selectedSedeId = user.sedeId
+                selectedShiftId = user.shiftId
                 photoUrl = user.image
                 isInitialized = true
             }
@@ -284,6 +286,44 @@ fun EditEmployeeScreen(
                 }
             }
 
+            // Selector de turno
+            var shiftExpanded by remember { mutableStateOf(false) }
+            val selectedShiftName = viewModel?.shifts?.value?.firstOrNull { it.id == selectedShiftId }?.name
+                ?: if (selectedShiftId.isBlank()) "Sin turno asignado" else selectedShiftId
+
+            ExposedDropdownMenuBox(
+                expanded = shiftExpanded,
+                onExpandedChange = { shiftExpanded = it }
+            ) {
+                OutlinedTextField(
+                    value = selectedShiftName,
+                    onValueChange = {},
+                    readOnly = true,
+                    label = { Text("Turno") },
+                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = shiftExpanded) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .menuAnchor(),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = fieldColors
+                )
+                ExposedDropdownMenu(
+                    expanded = shiftExpanded,
+                    onDismissRequest = { shiftExpanded = false }
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Sin turno asignado") },
+                        onClick = { selectedShiftId = ""; shiftExpanded = false }
+                    )
+                    (viewModel?.shifts?.value ?: emptyList()).forEach { shift ->
+                        DropdownMenuItem(
+                            text = { Text("${shift.name} (${shift.startTime}–${shift.endTime})") },
+                            onClick = { selectedShiftId = shift.id; shiftExpanded = false }
+                        )
+                    }
+                }
+            }
+
             Button(
                 onClick = {
                     viewModel?.updateEmployee(
@@ -293,7 +333,8 @@ fun EditEmployeeScreen(
                         email.trim(),
                         cargo.trim(),
                         department.trim(),
-                        selectedSedeId
+                        selectedSedeId,
+                        selectedShiftId
                     )
                 },
                 enabled = isFormValid && !isSaving,
