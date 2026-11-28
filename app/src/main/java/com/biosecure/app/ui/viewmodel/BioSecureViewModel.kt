@@ -717,12 +717,12 @@ class BioSecureViewModel(
         }
     }
 
-    fun updateEmployee(uid: String, firstName: String, lastName: String, email: String, cargo: String = "", department: String = "") {
+    fun updateEmployee(uid: String, firstName: String, lastName: String, email: String, cargo: String = "", department: String = "", sedeId: String = "") {
         viewModelScope.launch {
             _isLoading.value = true
             _error.value = null
             try {
-                val success = attendanceRepository.updateEmployee(uid, firstName, lastName, email, cargo, department)
+                val success = attendanceRepository.updateEmployee(uid, firstName, lastName, email, cargo, department, sedeId)
                 if (success) {
                     _users.value = _users.value.map {
                         if (it.uid == uid) it.copy(
@@ -730,7 +730,8 @@ class BioSecureViewModel(
                             lastName = lastName,
                             email = email,
                             cargo = cargo,
-                            department = department
+                            department = department,
+                            sedeId = sedeId
                         ) else it
                     }
                     _lastUpdatedUserId.value = uid

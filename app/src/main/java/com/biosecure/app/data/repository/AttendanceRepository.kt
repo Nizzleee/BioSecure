@@ -154,10 +154,11 @@ class AttendanceRepository(context: Context) {
         api.deleteUser(auth(), uid).ok
     } catch (e: Exception) { false }
 
-    suspend fun updateEmployee(uid: String, firstName: String, lastName: String, email: String, cargo: String = "", department: String = ""): Boolean = try {
+    suspend fun updateEmployee(uid: String, firstName: String, lastName: String, email: String, cargo: String = "", department: String = "", sedeId: String = ""): Boolean = try {
         api.updateUser(auth(), uid, mapOf(
             "firstName" to firstName, "lastName" to lastName, "name" to "$firstName $lastName",
-            "email" to email, "cargo" to cargo, "department" to department
+            "email" to email, "cargo" to cargo, "department" to department,
+            "sedeId" to sedeId
         )).ok
     } catch (e: Exception) { false }
 

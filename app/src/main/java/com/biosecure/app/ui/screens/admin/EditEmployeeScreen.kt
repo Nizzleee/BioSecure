@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
 import coil.compose.rememberAsyncImagePainter
+import com.biosecure.app.data.model.Sede
 import com.biosecure.app.data.model.User
 import com.biosecure.app.ui.theme.White
 import com.biosecure.app.ui.viewmodel.BioSecureViewModel
@@ -42,14 +43,24 @@ fun EditEmployeeScreen(
     val users by (viewModel?.users ?: MutableStateFlow(emptyList<User>())).collectAsState()
     val isSaving by (viewModel?.isLoading ?: MutableStateFlow(false)).collectAsState()
     val lastUpdatedUserId by (viewModel?.lastUpdatedUserId ?: MutableStateFlow<String?>(null)).collectAsState()
+    val sedes by (viewModel?.sedes ?: MutableStateFlow(emptyList<Sede>())).collectAsState()
+    val currentCompanyId by (viewModel?.currentCompanyId ?: MutableStateFlow("")).collectAsState()
 
     var firstName by remember { mutableStateOf("") }
     var lastName by remember { mutableStateOf("") }
     var email by remember { mutableStateOf("") }
     var cargo by remember { mutableStateOf("") }
     var department by remember { mutableStateOf("") }
+    var selectedSedeId by remember { mutableStateOf("") }
     var photoUrl by remember { mutableStateOf("") }
     var isInitialized by remember { mutableStateOf(false) }
+
+    // Cargar sedes si aún no están disponibles
+    LaunchedEffect(currentCompanyId) {
+        if (currentCompanyId.isNotEmpty() && sedes.isEmpty()) {
+            viewModel?.loadCompanyConfig(currentCompanyId)
+        }
+    }
 
     val photoLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
@@ -70,6 +81,7 @@ fun EditEmployeeScreen(
                 email = user.email
                 cargo = user.cargo
                 department = user.department
+                selectedSedeId = user.sedeId
                 photoUrl = user.image
                 isInitialized = true
             }
@@ -234,6 +246,44 @@ fun EditEmployeeScreen(
                 singleLine = true
             )
 
+            // Selector de sede
+            var sedeExpanded by remember { mutableStateOf(false) }
+            val selectedSedeName = sedes.firstOrNull { it.id == selectedSedeId }?.nombre
+                ?: if (selectedSedeId.isBlank()) "Sin sede asignada" else selectedSedeId
+
+            ExposedDropdownMenuBox(
+                expanded = sedeExpanded,
+                onExpandedChange = { sedeExpanded = it }
+            ) {
+                OutlinedTextField(
+                    value = selectedSedeName,
+                    onValueChange = {},
+                    readOnly = true,
+                    label = { Text("Sede") },
+                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = sedeExpanded) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .menuAnchor(),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = fieldColors
+                )
+                ExposedDropdownMenu(
+                    expanded = sedeExpanded,
+                    onDismissRequest = { sedeExpanded = false }
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Sin sede asignada") },
+                        onClick = { selectedSedeId = ""; sedeExpanded = false }
+                    )
+                    sedes.filter { it.activa }.forEach { sede ->
+                        DropdownMenuItem(
+                            text = { Text(sede.nombre) },
+                            onClick = { selectedSedeId = sede.id; sedeExpanded = false }
+                        )
+                    }
+                }
+            }
+
             Button(
                 onClick = {
                     viewModel?.updateEmployee(
@@ -242,7 +292,8 @@ fun EditEmployeeScreen(
                         lastName.trim(),
                         email.trim(),
                         cargo.trim(),
-                        department.trim()
+                        department.trim(),
+                        selectedSedeId
                     )
                 },
                 enabled = isFormValid && !isSaving,
